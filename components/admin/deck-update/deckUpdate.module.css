@@ -1,0 +1,232 @@
+/* Update from deck, on the editor page: our own layout around design-system parts, tokens only. */
+/* TODO(design-system: no inline suggestion, or highlight linking a field to it; built here from tokens, Tag, Badge and Button.) */
+
+/* Buttons inside the AI banner's message, where its link actions would sit. */
+.bannerActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-8);
+  margin-top: var(--spacing-8);
+}
+
+/* While reviewing, the banner stays in view at the top of the page. */
+.sticky {
+  position: sticky;
+  top: calc(var(--section-gap) * -1 + var(--spacing-8));
+  z-index: var(--z-float);
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-8);
+  padding-bottom: var(--spacing-8);
+  margin-bottom: calc(var(--spacing-8) * -1);
+  background: var(--color-canvas-warm);
+}
+
+/* The field a suggestion is about. Lit while either is hovered or focused, with what will happen. */
+.target {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+  min-width: 0;
+  border-radius: var(--radius-sm);
+  outline: var(--border-width-md) solid transparent;
+  outline-offset: var(--spacing-4);
+}
+
+.target[data-active] {
+  outline-color: var(--color-navy);
+}
+
+.target[data-active][data-done] {
+  outline-style: dashed;
+  outline-color: var(--color-neutral-4);
+}
+
+.target[data-active]::after {
+  content: attr(data-cue);
+  position: absolute;
+  z-index: 2;
+  top: calc((var(--spacing-12) + var(--spacing-4)) * -1);
+  right: var(--spacing-8);
+  padding: var(--spacing-2) var(--spacing-8);
+  border-radius: var(--radius-pill);
+  background: var(--color-navy);
+  color: var(--color-neutral-1);
+  font-size: var(--text-caption-size);
+  font-weight: var(--weight-bold);
+  white-space: nowrap;
+  pointer-events: none;
+  animation: rise var(--duration-fast) var(--ease-standard) both;
+}
+
+.target[data-active][data-done]::after {
+  background: var(--color-neutral-5);
+}
+
+.tagRow {
+  display: flex;
+}
+
+/* A suggestion: blue while it waits, folded to one line once decided. */
+.card {
+  border-radius: var(--radius-md);
+  border: var(--border-width-sm) solid var(--color-water-bg-strong);
+  background: var(--color-water-bg);
+  scroll-margin: var(--spacing-120);
+  animation: rise var(--duration-reveal) var(--ease-reveal) both;
+  transition:
+    border-color var(--duration-base) var(--ease-standard),
+    box-shadow var(--duration-base) var(--ease-standard),
+    background-color var(--duration-base) var(--ease-standard);
+}
+
+.card:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.card[data-linked] {
+  border-color: var(--color-navy);
+}
+
+.card[data-current] {
+  border-color: var(--color-navy);
+  box-shadow: 0 0 0 var(--spacing-4) var(--color-water-bg-strong);
+}
+
+.card[data-state='done'] {
+  background: var(--color-neutral-1);
+  border-color: var(--color-neutral-3);
+  box-shadow: none;
+}
+
+.fold {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition:
+    grid-template-rows var(--duration-slow) var(--ease-standard),
+    opacity var(--duration-base) var(--ease-standard);
+}
+
+.card[data-state='done'] .fold {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+
+.inner {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-8);
+  min-height: 0;
+  padding: var(--spacing-12);
+  overflow: hidden;
+}
+
+.card[data-state='done'] .inner {
+  padding-block: 0;
+  visibility: hidden;
+}
+
+.done {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-12);
+  padding: var(--spacing-8) var(--spacing-12);
+}
+
+.card[data-state='done'] .done {
+  display: flex;
+  animation: rise var(--duration-base) var(--ease-standard) both;
+}
+
+.doneText {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-6);
+  font-size: var(--text-body2-size);
+  color: var(--color-neutral-5);
+}
+
+.doneText svg {
+  flex: none;
+  color: var(--color-navy);
+}
+
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-8);
+}
+
+.count {
+  margin-left: auto;
+  font-size: var(--text-caption-size);
+  color: var(--color-neutral-5);
+}
+
+.text {
+  margin: 0;
+  font-size: var(--text-body2-size);
+  white-space: pre-line;
+}
+
+.hint {
+  margin: 0;
+  font-size: var(--text-caption-size);
+  color: var(--color-neutral-5);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-body2-size);
+}
+
+.list li {
+  display: flex;
+  gap: var(--spacing-8);
+}
+
+.list span {
+  flex: none;
+  color: var(--color-navy);
+  font-weight: var(--weight-bold);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-8);
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    translate: 0 var(--spacing-8);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card,
+  .card[data-state='done'] .done,
+  .target[data-active]::after {
+    animation: none;
+  }
+
+  .fold {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .target[data-active] {
+    outline-color: Highlight;
+  }
+}

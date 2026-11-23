@@ -61,6 +61,8 @@ export interface ProjectDraft {
   /** 0 when the deck doesn't say. */
   year: number;
   status: ProjectStatus;
+  /** A short note beside the status ("Episode 1"), when the deck gives one. */
+  status_note: string;
   one_liner: string;
   /** 01 About this project. */
   summary: string;
@@ -73,6 +75,8 @@ export interface ProjectDraft {
   deliverables: string[];
   /** 04 Turnaround / result, as the deck states it. */
   turnaround: string;
+  /** Key figures under Turnaround / result: "13 days" · "storyboard lock to final approval". */
+  key_figures: { value: string; label: string }[];
   capability_names: string[];
   tool_names: string[];
   slides: number[];
@@ -108,4 +112,23 @@ export interface ListNames {
   types: string[];
   capabilities: string[];
   tools: string[];
+}
+
+/** An existing project as the editor holds it, so Claude drafts changes to it from a newer deck. */
+export interface ProjectContext {
+  title: string;
+  client_names: string[];
+  type_names: string[];
+  year: number | null;
+  status: ProjectStatus;
+  status_note: string;
+  one_liner: string;
+  summary: string;
+  objective: string;
+  concept: string;
+  touchpoints: string[];
+  output_summary: string;
+  deliverables: string[];
+  turnaround: string;
+  key_figures: string[];
 }

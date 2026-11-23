@@ -24,13 +24,17 @@ import {
 } from '@phosphor-icons/react';
 import { useAdmin } from '@/components/admin/AdminContext';
 import { AdminShell } from '@/components/admin/AdminShell';
+import { DeckUpdateProvider, type ApplyFn } from '@/components/admin/deck-update/DeckUpdate';
+import { DeckSuggestion, DeckTarget, DeckUpdateBanner } from '@/components/admin/deck-update/DeckSuggestions';
 import { MediaManager } from '@/components/admin/MediaManager';
 import { MediaFrame } from '@/components/MediaFrame';
 import { SortableList } from '@/components/admin/SortableList';
 import { TagPicker } from '@/components/admin/TagPicker';
 import { TextListEditor, type TextItem } from '@/components/admin/TextListEditor';
 import styles from '@/components/admin/admin.module.css';
-import { deleteProjectForGood, newId } from '@/lib/admin-api';
+import { deleteProjectForGood, newId, removeFromStorage } from '@/lib/admin-api';
+import { addDeckMedia, idsFor } from '@/lib/import/create';
+import type { CurrentProject } from '@/lib/import/update';
 import { STATUS_LABEL, VISIBILITY_LABEL, slugify } from '@/lib/format';
 import { CUSTOM, TOUCHPOINTS, TOUCHPOINT_KINDS, isTouchpointKind, touchpointLabel, type AnyTouchpointKind } from '@/lib/touchpoints';
 import type { AiTouchpoint, ListItemRow, Media, Project, ProjectStatus, ResultFigure, Visibility } from '@/lib/types';
@@ -63,7 +67,7 @@ const pendingDiscard = new Map<string, number>();
 
 export default function EditProjectPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
-  const { sb, lists } = useAdmin();
+  const { sb, lists, refreshLists } = useAdmin();
   const router = useRouter();
   const { toast } = useToast();
 
@@ -78,6 +82,8 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
   const [errors, setErrors] = useState<Errors>({});
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [confirmNew, setConfirmNew] = useState(false);
+  // When the editor last saved, so a finished Update from deck can close.
+  const [savedAt, setSavedAt] = useState(0);
   // The project as last loaded or saved, to tell a brand-new empty one apart.
   const saved = useRef<Project | null>(null);
   const leaving = useRef(false);
@@ -317,6 +323,7 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
       setProject(q);
       saved.current = q;
       setDirty(false);
+      setSavedAt(Date.now());
       toast({ tone: 'success', title: 'Saved', message: q.visibility === 'published' ? 'Your changes are live.' : `Saved as ${VISIBILITY_LABEL[q.visibility].toLowerCase()}.` });
       return true;
     } catch (err) {
@@ -392,6 +399,106 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
     setDirty(true);
   };
 
+  // Update from deck: the project as it is in the editor now, and how each suggestion is taken (and taken back).
+  const nameOf = (list: { id: string; name: string }[], ids: string[]) => ids.map((x) => list.find((l) => l.id === x)?.name).filter((n): n is string => !!n);
+  const currentProject = (): CurrentProject => ({
+    title: p.title,
+    client_names: nameOf(lists.clients, p.client_ids),
+    type_names: nameOf(lists.categories, p.category_ids),
+    year: p.year,
+    status: p.status,
+    status_note: p.status_note ?? '',
+    one_liner: p.one_liner ?? '',
+    summary: p.summary ?? '',
+    objective: p.objective ?? '',
+    concept: p.concept ?? '',
+    touchpoints: touchpoints.map((t) => `${touchpointLabel(t)}: ${t.body}`),
+    output_summary: p.output_summary ?? '',
+    deliverables: deliverables.map((d) => d.text).filter((t) => t.trim()),
+    turnaround: p.turnaround ?? '',
+    key_figures: figures.filter((f) => f.value.trim()).map((f) => (f.label ? `${f.value} · ${f.label}` : f.value)),
+    capability_names: nameOf(lists.tags, capabilityIds),
+    touchpoint_kinds: touchpoints.map((t) => t.kind),
+    media_urls: media.map((m) => m.url),
+  });
+  const applyDeck: ApplyFn = async (s, choice, onProgress) => {
+    switch (s.kind) {
+      case 'text': {
+        const before = p[s.key] ?? '';
+        const put = (v: string) => (s.key === 'title' ? setTitle(v) : set(s.key, v));
+        put(s.value);
+        return { undo: () => put(before) };
+      }
+      case 'year': {
+        const before = p.year;
+        set('year', s.value);
+        return { undo: () => set('year', before) };
+      }
+      case 'status': {
+        const before = p.status;
+        set('status', s.value);
+        return { undo: () => set('status', before) };
+      }
+      case 'names': {
+        const table = s.key === 'clients' ? 'clients' : s.key === 'types' ? 'categories' : 'tags';
+        const field = s.key === 'clients' ? 'client_ids' : s.key === 'types' ? 'category_ids' : 'tag_ids';
+        // Names new to the lists are added to them, the same as typing them into the picker.
+        const ids = await idsFor(sb, table, [...lists[table]], s.names, s.key === 'capabilities' ? 'capability' : undefined);
+        await refreshLists();
+        const added = ids.filter((x) => !p[field].includes(x));
+        const change = (edit: (v: string[]) => string[]) => {
+          setProject((cur) => (cur ? { ...cur, [field]: edit(cur[field]) } : cur));
+          setDirty(true);
+        };
+        change((v) => [...v, ...added]);
+        if (s.key === 'types') setErrors((e) => ({ ...e, type: undefined }));
+        return { undo: () => change((v) => v.filter((x) => !added.includes(x))) };
+      }
+      case 'touchpoints': {
+        const rows = s.items.map((t) => ({ id: newId(), kind: t.kind, label: t.label ?? '', body: t.body }));
+        setTouchpoints((ts) => [...ts, ...rows]);
+        setDirty(true);
+        return { undo: () => setTouchpoints((ts) => ts.filter((t) => !rows.some((r) => r.id === t.id))) };
+      }
+      case 'items': {
+        const rows = s.items.map((text) => ({ id: newId(), text }));
+        setDeliverables((ds) => [...ds, ...rows]);
+        setDirty(true);
+        return { undo: () => setDeliverables((ds) => ds.filter((d) => !rows.some((r) => r.id === d.id))) };
+      }
+      case 'figures': {
+        const rows = s.items.map((k) => ({ id: newId(), value: k.value, label: k.label }));
+        setFigures((fs) => [...fs, ...rows]);
+        setDirty(true);
+        return { undo: () => setFigures((fs) => fs.filter((x) => !rows.some((r) => r.id === x.id))) };
+      }
+      case 'media': {
+        // Media saves as it's added, like the rest of the gallery.
+        const assets = s.assets.filter((a) => choice.picked.includes(a.id));
+        const order = Math.max(-1, ...media.map((m) => m.sort_order)) + 1;
+        const { added, skipped } = await addDeckMedia(sb, p.id, assets, choice.links, order, (pr) => onProgress(pr.label));
+        if (!added.length) throw new Error(skipped[0] ?? 'Nothing could be added.');
+        if (skipped.length) toast({ tone: 'warning', title: `${skipped.length} couldn’t be added`, message: skipped.join(' · ') });
+        const rows = added.map((a) => a.media);
+        setMedia((m) => [...m, ...rows]);
+        // The first picture becomes the cover when there isn't one, as with an upload.
+        const picture = !p.cover_media_id ? rows.find((m) => m.kind === 'image') : undefined;
+        if (picture) await setCoverHero({ cover_media_id: picture.id, ...(p.hero_media_id ? {} : { hero_media_id: picture.id }) });
+        return {
+          added: rows.length,
+          undo: async () => {
+            const ids = rows.map((m) => m.id);
+            if (picture) await setCoverHero({ cover_media_id: null, ...(p.hero_media_id ? {} : { hero_media_id: null }) });
+            const { error } = await sb.from('media').delete().in('id', ids);
+            if (error) throw error;
+            await removeFromStorage(sb, rows.map((m) => m.storage_path));
+            setMedia((m) => m.filter((x) => !ids.includes(x.id)));
+          },
+        };
+      }
+    }
+  };
+
   // A live project has one save: Save changes, keeping whatever visibility is
   // set. Until it's live there are two: Save draft, and Publish.
   const live = saved.current?.visibility === 'published';
@@ -412,6 +519,7 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
   const cover = media.find((m) => m.id === p.cover_media_id) ?? null;
 
   return (
+    <DeckUpdateProvider project={currentProject} apply={applyDeck} savedAt={savedAt}>
     <AdminShell
       width="full"
       header={
@@ -443,6 +551,7 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
           project settings on the right (card preview and publishing, in one card). */}
       <div className={styles.editor}>
         <div className={styles.editorMain}>
+          <DeckUpdateBanner />
           <section id="sec-basics" className={styles.editorSection} aria-labelledby="sec-basics-h">
             <header className={styles.editorSectionHead}>
               <h2 id="sec-basics-h" className={styles.editorSectionTitle}>
@@ -453,16 +562,24 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
             </header>
             <Card>
               <div className={styles.cardBody}>
-                <InputField id="field-title" label="Title" required value={p.title} error={errors.title} onChange={(e) => setTitle(e.target.value)} />
+                <DeckTarget k="title">
+                  {(v) => <InputField id="field-title" label="Title" required value={v ?? p.title} error={errors.title} onChange={(e) => setTitle(e.target.value)} />}
+                </DeckTarget>
+                <DeckSuggestion k="title" />
 
-                <InputField
-                  label="One-liner"
-                  helper="Shown on the project card and under the project title"
-                  maxLength={140}
-                  showCount
-                  value={p.one_liner ?? ''}
-                  onChange={(e) => set('one_liner', e.target.value)}
-                />
+                <DeckTarget k="one_liner">
+                  {(v) => (
+                    <InputField
+                      label="One-liner"
+                      helper="Shown on the project card and under the project title"
+                      maxLength={140}
+                      showCount
+                      value={v ?? p.one_liner ?? ''}
+                      onChange={(e) => set('one_liner', e.target.value)}
+                    />
+                  )}
+                </DeckTarget>
+                <DeckSuggestion k="one_liner" />
 
                 <InputField
                   id="field-slug"
@@ -491,48 +608,68 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
             </header>
             <Card>
             <div className={styles.cardBody}>
-              <TagPicker label="Clients" options={lists.clients} value={p.client_ids} onChange={(v) => set('client_ids', v)} create={{ table: 'clients', noun: 'client' }} />
+              <DeckTarget k="clients">
+                <TagPicker label="Clients" options={lists.clients} value={p.client_ids} onChange={(v) => set('client_ids', v)} create={{ table: 'clients', noun: 'client' }} />
+              </DeckTarget>
+              <DeckSuggestion k="clients" />
 
-              <TagPicker
-                id="field-type"
-                label="Project type"
-                helper="Pick one or more"
-                required
-                error={errors.type}
-                options={lists.categories}
-                value={p.category_ids}
-                onChange={(v) => {
-                  set('category_ids', v);
-                  setErrors((e) => ({ ...e, type: undefined }));
-                }}
-                create={{ table: 'categories', noun: 'project type' }}
-              />
+              <DeckTarget k="types">
+                <TagPicker
+                  id="field-type"
+                  label="Project type"
+                  helper="Pick one or more"
+                  required
+                  error={errors.type}
+                  options={lists.categories}
+                  value={p.category_ids}
+                  onChange={(v) => {
+                    set('category_ids', v);
+                    setErrors((e) => ({ ...e, type: undefined }));
+                  }}
+                  create={{ table: 'categories', noun: 'project type' }}
+                />
+              </DeckTarget>
+              <DeckSuggestion k="types" />
 
               <div className={styles.grid2}>
-                <InputField
-                  id="field-year"
-                  label="Year"
-                  type="number"
-                  inputMode="numeric"
-                  value={p.year ?? ''}
-                  error={errors.year}
-                  onChange={(e) => set('year', e.target.value ? Number(e.target.value) : null)}
-                />
+                <DeckTarget<number> k="year">
+                  {(v) => (
+                    <InputField
+                      id="field-year"
+                      label="Year"
+                      type="number"
+                      inputMode="numeric"
+                      value={v ?? p.year ?? ''}
+                      error={errors.year}
+                      onChange={(e) => set('year', e.target.value ? Number(e.target.value) : null)}
+                    />
+                  )}
+                </DeckTarget>
 
-                <Dropdown
-                  label="Status"
-                  options={(Object.keys(STATUS_LABEL) as ProjectStatus[]).map((s) => ({ value: s, label: STATUS_LABEL[s] }))}
-                  value={p.status}
-                  onValueChange={(v) => set('status', v as ProjectStatus)}
-                />
-
+                <DeckTarget<ProjectStatus> k="status">
+                  {(v) => (
+                    <Dropdown
+                      label="Status"
+                      options={(Object.keys(STATUS_LABEL) as ProjectStatus[]).map((s) => ({ value: s, label: STATUS_LABEL[s] }))}
+                      value={v ?? p.status}
+                      onValueChange={(v) => set('status', v as ProjectStatus)}
+                    />
+                  )}
+                </DeckTarget>
               </div>
-              <InputField
-                label="Status note"
-                helper='Optional, e.g. "Episode 1"'
-                value={p.status_note ?? ''}
-                onChange={(e) => set('status_note', e.target.value)}
-              />
+              <DeckSuggestion k="year" />
+              <DeckSuggestion k="status" />
+              <DeckTarget k="status_note">
+                {(v) => (
+                  <InputField
+                    label="Status note"
+                    helper='Optional, e.g. "Episode 1"'
+                    value={v ?? p.status_note ?? ''}
+                    onChange={(e) => set('status_note', e.target.value)}
+                  />
+                )}
+              </DeckTarget>
+              <DeckSuggestion k="status_note" />
 
             </div>
             </Card>
@@ -546,16 +683,19 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
               </h2>
               <p className={styles.muted}>Saves as you go. The hero (a video if you have one) opens the project page; everything else fills the Gallery.</p>
             </header>
-            <Card>
-              <MediaManager
-                projectId={p.id}
-                media={media}
-                setMedia={setMedia}
-                coverId={p.cover_media_id}
-                heroId={p.hero_media_id}
-                setCoverHero={setCoverHero}
-              />
-            </Card>
+            <DeckTarget k="media">
+              <Card>
+                <MediaManager
+                  projectId={p.id}
+                  media={media}
+                  setMedia={setMedia}
+                  coverId={p.cover_media_id}
+                  heroId={p.hero_media_id}
+                  setCoverHero={setCoverHero}
+                />
+              </Card>
+            </DeckTarget>
+            <DeckSuggestion k="media" />
           </section>
 
           <section id="sec-about" className={styles.editorSection} aria-labelledby="sec-about-h">
@@ -568,33 +708,48 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
             </header>
             <Card>
               <div className={styles.cardBody}>
-                <Textarea
-                  label="Summary"
-                  helper="What the project is, in a sentence or two"
-                  rows={2}
-                  maxLength={300}
-                  showCount
-                  value={p.summary ?? ''}
-                  onChange={(e) => set('summary', e.target.value)}
-                />
-                <Textarea
-                  label="The objective"
-                  helper="The client's objective or production bottleneck, in 1–2 sentences"
-                  rows={3}
-                  maxLength={400}
-                  showCount
-                  value={p.objective ?? ''}
-                  onChange={(e) => set('objective', e.target.value)}
-                />
-                <Textarea
-                  label="The concept"
-                  helper="The creative idea, visual style and narrative, in 2–3 sentences"
-                  rows={4}
-                  maxLength={600}
-                  showCount
-                  value={p.concept ?? ''}
-                  onChange={(e) => set('concept', e.target.value)}
-                />
+                <DeckTarget k="summary">
+                  {(v) => (
+                    <Textarea
+                      label="Summary"
+                      helper="What the project is, in a sentence or two"
+                      rows={2}
+                      maxLength={300}
+                      showCount
+                      value={v ?? p.summary ?? ''}
+                      onChange={(e) => set('summary', e.target.value)}
+                    />
+                  )}
+                </DeckTarget>
+                <DeckSuggestion k="summary" />
+                <DeckTarget k="objective">
+                  {(v) => (
+                    <Textarea
+                      label="The objective"
+                      helper="The client's objective or production bottleneck, in 1–2 sentences"
+                      rows={3}
+                      maxLength={400}
+                      showCount
+                      value={v ?? p.objective ?? ''}
+                      onChange={(e) => set('objective', e.target.value)}
+                    />
+                  )}
+                </DeckTarget>
+                <DeckSuggestion k="objective" />
+                <DeckTarget k="concept">
+                  {(v) => (
+                    <Textarea
+                      label="The concept"
+                      helper="The creative idea, visual style and narrative, in 2–3 sentences"
+                      rows={4}
+                      maxLength={600}
+                      showCount
+                      value={v ?? p.concept ?? ''}
+                      onChange={(e) => set('concept', e.target.value)}
+                    />
+                  )}
+                </DeckTarget>
+                <DeckSuggestion k="concept" />
               </div>
             </Card>
           </section>
@@ -609,81 +764,87 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
             </header>
             <Card>
               <div className={styles.cardBody}>
-                {touchpoints.length > 0 && (
-                  <SortableList
-                    items={touchpoints}
-                    onReorder={dirtyWrap(setTouchpoints)}
-                    label={(t) => touchpointLabel(t) || 'touchpoint'}
-                    renderItem={(t, i) => (
-                      <div className={styles.stackSm}>
-                        <div className={styles.row}>
-                          <Dropdown
-                            label={`Touchpoint ${i + 1}`}
-                            helper={isTouchpointKind(t.kind) ? TOUCHPOINTS[t.kind].description : 'Your own touchpoint: name it below.'}
-                            options={[
-                              ...TOUCHPOINT_KINDS.filter((k) => k === t.kind || !touchpoints.some((x) => x.kind === k)).map((k) => ({
-                                value: k,
-                                label: TOUCHPOINTS[k].label,
-                              })),
-                              { value: CUSTOM, label: 'Your own…' },
-                            ]}
-                            value={t.kind}
-                            onValueChange={(v) => updateTouchpoint(t.id, { kind: v as AnyTouchpointKind })}
-                          />
-                          <span className={styles.fit}>
-                            <Button
-                              variant="ghost"
-                              iconOnly
-                              icon={X}
-                              aria-label={`Remove ${touchpointLabel(t) || `touchpoint ${i + 1}`}`}
-                              onClick={() => {
-                                setTouchpoints((all) => all.filter((x) => x.id !== t.id));
-                                setDirty(true);
-                              }}
+                <DeckTarget k="touchpoints">
+                  {touchpoints.length > 0 && (
+                    <SortableList
+                      items={touchpoints}
+                      onReorder={dirtyWrap(setTouchpoints)}
+                      label={(t) => touchpointLabel(t) || 'touchpoint'}
+                      renderItem={(t, i) => (
+                        <div className={styles.stackSm}>
+                          <div className={styles.row}>
+                            <Dropdown
+                              label={`Touchpoint ${i + 1}`}
+                              helper={isTouchpointKind(t.kind) ? TOUCHPOINTS[t.kind].description : 'Your own touchpoint: name it below.'}
+                              options={[
+                                ...TOUCHPOINT_KINDS.filter((k) => k === t.kind || !touchpoints.some((x) => x.kind === k)).map((k) => ({
+                                  value: k,
+                                  label: TOUCHPOINTS[k].label,
+                                })),
+                                { value: CUSTOM, label: 'Your own…' },
+                              ]}
+                              value={t.kind}
+                              onValueChange={(v) => updateTouchpoint(t.id, { kind: v as AnyTouchpointKind })}
                             />
-                          </span>
-                        </div>
-                        {t.kind === CUSTOM && (
-                          <InputField
-                            id={`touch-${t.id}-label`}
-                            label="Touchpoint name"
-                            required
-                            size="sm"
-                            maxLength={60}
-                            placeholder="e.g. Motion capture"
-                            error={errors.touchpoints && !t.label.trim() ? errors.touchpoints : undefined}
-                            value={t.label}
-                            onChange={(e) => updateTouchpoint(t.id, { label: e.target.value })}
+                            <span className={styles.fit}>
+                              <Button
+                                variant="ghost"
+                                iconOnly
+                                icon={X}
+                                aria-label={`Remove ${touchpointLabel(t) || `touchpoint ${i + 1}`}`}
+                                onClick={() => {
+                                  setTouchpoints((all) => all.filter((x) => x.id !== t.id));
+                                  setDirty(true);
+                                }}
+                              />
+                            </span>
+                          </div>
+                          {t.kind === CUSTOM && (
+                            <InputField
+                              id={`touch-${t.id}-label`}
+                              label="Touchpoint name"
+                              required
+                              size="sm"
+                              maxLength={60}
+                              placeholder="e.g. Motion capture"
+                              error={errors.touchpoints && !t.label.trim() ? errors.touchpoints : undefined}
+                              value={t.label}
+                              onChange={(e) => updateTouchpoint(t.id, { label: e.target.value })}
+                            />
+                          )}
+                          <Textarea
+                            id={`touch-${t.id}-body`}
+                            label={`What ${(touchpointLabel(t) || 'this touchpoint').toLowerCase()} did on this project`}
+                            hideLabel
+                            rows={2}
+                            maxLength={240}
+                            placeholder="e.g. 3 AI heroes in a dense orange-sky metropolis, with two city looks explored."
+                            value={t.body}
+                            onChange={(e) => updateTouchpoint(t.id, { body: e.target.value })}
                           />
-                        )}
-                        <Textarea
-                          id={`touch-${t.id}-body`}
-                          label={`What ${(touchpointLabel(t) || 'this touchpoint').toLowerCase()} did on this project`}
-                          hideLabel
-                          rows={2}
-                          maxLength={240}
-                          placeholder="e.g. 3 AI heroes in a dense orange-sky metropolis, with two city looks explored."
-                          value={t.body}
-                          onChange={(e) => updateTouchpoint(t.id, { body: e.target.value })}
-                        />
-                      </div>
-                    )}
+                        </div>
+                      )}
+                    />
+                  )}
+                  <div className={styles.actions}>
+                    <Button variant="secondary" size="sm" leadingIcon={Plus} onClick={addTouchpoint}>
+                      Add touchpoint
+                    </Button>
+                    {touchpoints.length > 4 && <span className={styles.muted}>Most projects read best with 3 or 4.</span>}
+                  </div>
+                </DeckTarget>
+                <DeckSuggestion k="touchpoints" />
+                <DeckTarget k="capabilities">
+                  <TagPicker
+                    label="Capability tags"
+                    helper="Not shown on the project page; used to filter Our Works"
+                    options={lists.tags.filter((t) => t.type === 'capability')}
+                    value={capabilityIds}
+                    onChange={(v) => set('tag_ids', [...v, ...toolIds])}
+                    create={{ table: 'tags', type: 'capability', noun: 'capability' }}
                   />
-                )}
-                <div className={styles.actions}>
-                  <Button variant="secondary" size="sm" leadingIcon={Plus} onClick={addTouchpoint}>
-                    Add touchpoint
-                  </Button>
-                  {touchpoints.length > 4 && <span className={styles.muted}>Most projects read best with 3 or 4.</span>}
-                </div>
-                <TagPicker
-                  label="Capability tags"
-                  helper="Not shown on the project page; used to filter Our Works"
-                  options={lists.tags.filter((t) => t.type === 'capability')}
-                  value={capabilityIds}
-                  onChange={(v) => set('tag_ids', [...v, ...toolIds])}
-                  create={{ table: 'tags', type: 'capability', noun: 'capability' }}
-                />
+                </DeckTarget>
+                <DeckSuggestion k="capabilities" />
               </div>
             </Card>
           </section>
@@ -698,9 +859,17 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
             </header>
             <Card>
               <div className={styles.cardBody}>
-                <Textarea label="Summary" helper="What was made, in one line" rows={2} value={p.output_summary ?? ''} onChange={(e) => set('output_summary', e.target.value)} />
+                <DeckTarget k="output_summary">
+                  {(v) => (
+                    <Textarea label="Summary" helper="What was made, in one line" rows={2} value={v ?? p.output_summary ?? ''} onChange={(e) => set('output_summary', e.target.value)} />
+                  )}
+                </DeckTarget>
+                <DeckSuggestion k="output_summary" />
               </div>
-              <TextListEditor items={deliverables} onChange={dirtyWrap(setDeliverables)} itemLabel="Deliverable" addLabel="Add deliverable" placeholder="e.g. 30s film in 16:9 and 9:16" />
+              <DeckTarget k="deliverables">
+                <TextListEditor items={deliverables} onChange={dirtyWrap(setDeliverables)} itemLabel="Deliverable" addLabel="Add deliverable" placeholder="e.g. 30s film in 16:9 and 9:16" />
+              </DeckTarget>
+              <DeckSuggestion k="deliverables" />
             </Card>
           </section>
 
@@ -714,59 +883,67 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
             </header>
             <Card>
               <div className={styles.cardBody}>
-                <Textarea
-                  label="Turnaround / result"
-                  hideLabel
-                  rows={3}
-                  maxLength={400}
-                  showCount
-                  placeholder="e.g. Planned 13 days, storyboard lock to final approval."
-                  value={p.turnaround ?? ''}
-                  onChange={(e) => set('turnaround', e.target.value)}
-                />
-                {figures.length > 0 && (
-                  <SortableList
-                    items={figures}
-                    onReorder={dirtyWrap(setFigures)}
-                    label={(f) => f.value || 'figure'}
-                    renderItem={(f, i) => (
-                      <div className={styles.row}>
-                        <InputField
-                          id={`figure-${f.id}-value`}
-                          label={`Figure ${i + 1}`}
-                          placeholder="13 days"
-                          size="sm"
-                          value={f.value}
-                          onChange={(e) => updateFigure(f.id, { value: e.target.value })}
-                        />
-                        <InputField
-                          label="What it measures"
-                          placeholder="Storyboard lock to final approval"
-                          size="sm"
-                          value={f.label}
-                          onChange={(e) => updateFigure(f.id, { label: e.target.value })}
-                        />
-                        <span className={styles.fit}>
-                          <Button
-                            variant="ghost"
-                            iconOnly
-                            icon={X}
-                            aria-label={`Remove ${f.value || `figure ${i + 1}`}`}
-                            onClick={() => {
-                              setFigures((all) => all.filter((x) => x.id !== f.id));
-                              setDirty(true);
-                            }}
+                <DeckTarget k="turnaround">
+                  {(v) => (
+                    <Textarea
+                      label="Turnaround / result"
+                      hideLabel
+                      rows={3}
+                      maxLength={400}
+                      showCount
+                      placeholder="e.g. Planned 13 days, storyboard lock to final approval."
+                      value={v ?? p.turnaround ?? ''}
+                      onChange={(e) => set('turnaround', e.target.value)}
+                    />
+                  )}
+                </DeckTarget>
+                <DeckSuggestion k="turnaround" />
+                <DeckTarget k="figures">
+                  {figures.length > 0 && (
+                    <SortableList
+                      items={figures}
+                      onReorder={dirtyWrap(setFigures)}
+                      label={(f) => f.value || 'figure'}
+                      renderItem={(f, i) => (
+                        <div className={styles.row}>
+                          <InputField
+                            id={`figure-${f.id}-value`}
+                            label={`Figure ${i + 1}`}
+                            placeholder="13 days"
+                            size="sm"
+                            value={f.value}
+                            onChange={(e) => updateFigure(f.id, { value: e.target.value })}
                           />
-                        </span>
-                      </div>
-                    )}
-                  />
-                )}
-                <span>
-                  <Button variant="secondary" size="sm" leadingIcon={Plus} onClick={addFigure}>
-                    Add key figure
-                  </Button>
-                </span>
+                          <InputField
+                            label="What it measures"
+                            placeholder="Storyboard lock to final approval"
+                            size="sm"
+                            value={f.label}
+                            onChange={(e) => updateFigure(f.id, { label: e.target.value })}
+                          />
+                          <span className={styles.fit}>
+                            <Button
+                              variant="ghost"
+                              iconOnly
+                              icon={X}
+                              aria-label={`Remove ${f.value || `figure ${i + 1}`}`}
+                              onClick={() => {
+                                setFigures((all) => all.filter((x) => x.id !== f.id));
+                                setDirty(true);
+                              }}
+                            />
+                          </span>
+                        </div>
+                      )}
+                    />
+                  )}
+                  <span>
+                    <Button variant="secondary" size="sm" leadingIcon={Plus} onClick={addFigure}>
+                      Add key figure
+                    </Button>
+                  </span>
+                </DeckTarget>
+                <DeckSuggestion k="figures" />
               </div>
             </Card>
           </section>
@@ -855,5 +1032,6 @@ export default function EditProjectPage({ params }: { params: Promise<{ id: stri
         {media.length ? ' and the files you uploaded' : ''}.
       </Modal>
     </AdminShell>
+    </DeckUpdateProvider>
   );
 }

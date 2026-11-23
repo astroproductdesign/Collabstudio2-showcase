@@ -198,6 +198,23 @@ Hidden slides are skipped. Logos and backgrounds that repeat across slides
 are set aside under "More from this deck". Keynote: export to PowerPoint
 first.
 
+**Update from deck.** To refresh a project that already exists, open it in the
+editor and press **Update from deck** in the banner above Basics. Add the newer
+deck and **Read with AI**: Claude drafts this one project again from it (just
+the slides about it, if the deck covers several). Then **Show suggestions**
+brings you back to the editor with a suggestion under each field the deck
+would change: **Replace** or **Fill in** to take it, **Keep current** or
+**Leave empty** to keep yours. Hovering a suggestion lights up the field it
+changes, and hovering its main button shows the deck's text in the field.
+Each choice moves you on to the next; **Undo** reopens one, and **Fill all
+empty fields** takes every suggestion for an empty field at once. Lists
+(clients, types, capability tags, AI touchpoints, deliverables, key figures)
+only ever add the deck's new items. If the deck reads as an earlier status
+than the project has (a pitch deck for a live project), keeping the current
+status is the main button. Changes stay unsaved until **Save changes**, except
+pictures, which upload when you add them, like the rest of the gallery. It
+needs the AI key; it costs about the same as drafting one project.
+
 **Setting up the AI.** Drafting uses Claude Sonnet 5.5. Create a key at
 [platform.claude.com](https://platform.claude.com) → API keys, and add it as
 `ANTHROPIC_API_KEY` in Vercel (**Settings → Environment Variables**), then

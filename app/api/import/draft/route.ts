@@ -4,12 +4,14 @@ import { isRequestAdmin } from '@/lib/server-admin';
 import { getServerClient } from '@/lib/supabase/server';
 import { PRICES, costOf, outputRange } from '@/lib/import/pricing';
 import { TOUCHPOINTS, TOUCHPOINT_KINDS } from '@/lib/touchpoints';
-import { NOTE_FIELDS, type DraftEstimate, type DraftUsage, type ListNames } from '@/lib/import/types';
+import { NOTE_FIELDS, type DraftEstimate, type DraftUsage, type ListNames, type ProjectContext } from '@/lib/import/types';
 
 // Drafts showcase projects from one deck's slides with Claude. The browser
 // sends the slide text, what's on each slide, small previews of the pictures
 // and the names already in Clients and tags; Claude sends back projects in
-// the editor's fields, pointing at the deck's own assets by id.
+// the editor's fields, pointing at the deck's own assets by id. With `project`
+// it drafts one project only: the existing one, from a newer deck, so the
+// editor can offer each change in place.
 
 export const runtime = 'nodejs';
 // A long deck with many pictures can take a minute or two to read.
@@ -33,6 +35,8 @@ interface DraftRequest {
   /** Previews of the assets worth looking at, as JPEG data URLs. */
   previews: { id: string; data: string }[];
   lists: ListNames;
+  /** The project being updated, as it is in the editor now. Present only for Update from deck. */
+  project?: ProjectContext;
 }
 
 const SYSTEM = `You turn agency decks into project entries for CollabStudio, the portfolio site of KULT, a Malaysian creative studio that makes AI-assisted films, campaigns, characters and content for brands.
@@ -45,6 +49,7 @@ Write each project in the site's fields:
 - type_names: the kind of project, one or more (a film that is also a key visual campaign can be both). Reuse existing types when they fit; otherwise a short new one in the same style.
 - year: the year the work was made if the deck shows it, else 0.
 - status: "concept" for pitches and ideas not yet made, "approved" for work signed off but not made, "in_progress" for work being made, "live" for work that has launched. A pitch deck is "concept" unless it says otherwise.
+- status_note: a short note beside the status when the deck gives one (such as "Episode 1" or "Phase 2"), else empty.
 - one_liner: one sentence that sells the idea, in the deck's own voice.
 - summary: what the project is, in one sentence (such as "A hero film to showcase the merch using animated artwork").
 - objective: the client's objective or production bottleneck, in one or two sentences.
@@ -52,6 +57,7 @@ Write each project in the site's fields:
 - touchpoints: how AI made the output, as 3 or 4 of these kinds, each used once: ${TOUCHPOINT_KINDS.map((k) => `${k} (${TOUCHPOINTS[k].label}: ${TOUCHPOINTS[k].description})`).join('; ')}. Each body is one sentence on what that touchpoint did on this project, with the deck's own numbers and specifics. Only include kinds the deck shows; leave the list empty when it doesn't say how AI was used.
 - output_summary and deliverables: what was or will be made (episodes, films, stickers, formats). Deliverables are short items.
 - turnaround: production time, efficiency or results as the deck states them (dates, days, reach, metrics). Empty when the deck doesn't say; never estimate.
+- key_figures: the headline numbers the deck states, each a short value and what it measures (such as "13 days" and "storyboard lock to final approval"). At most 4. Empty when the deck gives none; never estimate.
 - capability_names: what the studio did (such as "AI animation", "Character design", "Scriptwriting"). Reuse existing capability names when they fit.
 - tool_names: the AI tools named in the deck. Leave empty when the deck doesn't say; never guess tools.
 - slides: the slide numbers this project uses.
@@ -59,6 +65,8 @@ Write each project in the site's fields:
 - cover_asset_id: the strongest picture for the project's card (a key visual, not a title slide, logo or text). Empty when there is none.
 - video_links: the YouTube, Vimeo or Google Drive links from this project's slides that are the work itself.
 - reviewer_notes: short notes for the person who will check the draft, about anything they must look at before publishing: slides you left out and why, internal notes or confidential brief details, numbers or claims you couldn't verify, placeholder text, missing information. Give each note the field it is about ("one_liner" for a claim you put in the one-liner, "turnaround" for a date or figure you couldn't confirm, "media" for pictures or video links, "general" when it is about the whole project).
+
+When you are given an existing project to update, the deck is a newer version of that project's material. Return exactly one project: the one that matches the existing project (by client, title and idea), drafted from the slides about it. Use only those slides, and say in a reviewer note which other projects the deck covers, if any. Draft every field from the deck as if new; the editor compares your draft with the existing project and lets the person choose. Leave a field empty when the deck says nothing about it, so the existing text is kept. Prefer the existing project's wording for names (title, clients, types) when the deck means the same thing.
 
 Keep the deck's facts. Don't invent clients, results, numbers, dates or tools. Write in plain British English, keep the deck's tone, and keep Malay or Chinese lines from the deck as they are where they are quoted. Strip emoji and mis-encoded characters, but keep ordinary punctuation such as hyphens ("No-sell", not "Nosell").`;
 
@@ -71,6 +79,7 @@ const PROJECT_SCHEMA = {
     'type_names',
     'year',
     'status',
+    'status_note',
     'one_liner',
     'summary',
     'objective',
@@ -79,6 +88,7 @@ const PROJECT_SCHEMA = {
     'output_summary',
     'deliverables',
     'turnaround',
+    'key_figures',
     'capability_names',
     'tool_names',
     'slides',
@@ -93,6 +103,7 @@ const PROJECT_SCHEMA = {
     type_names: { type: 'array', items: { type: 'string' } },
     year: { type: 'integer' },
     status: { type: 'string', enum: ['live', 'approved', 'in_progress', 'concept'] },
+    status_note: { type: 'string' },
     one_liner: { type: 'string' },
     summary: { type: 'string' },
     objective: { type: 'string' },
@@ -109,6 +120,15 @@ const PROJECT_SCHEMA = {
     output_summary: { type: 'string' },
     turnaround: { type: 'string' },
     deliverables: { type: 'array', items: { type: 'string' } },
+    key_figures: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['value', 'label'],
+        properties: { value: { type: 'string' }, label: { type: 'string' } },
+      },
+    },
     capability_names: { type: 'array', items: { type: 'string' } },
     tool_names: { type: 'array', items: { type: 'string' } },
     slides: { type: 'array', items: { type: 'integer' } },
@@ -135,7 +155,7 @@ const OUTPUT_SCHEMA = {
 };
 
 /** Records a billed draft in the activity log. The log is a record, so a failure here never fails the draft. */
-async function logDraft(fileName: string, usage: DraftUsage, extra: { outcome: 'drafted' | 'declined' | 'too_long'; projects?: string[] }) {
+async function logDraft(fileName: string, usage: DraftUsage, extra: { outcome: 'drafted' | 'declined' | 'too_long'; projects?: string[]; updating?: string }) {
   try {
     const sb = await getServerClient();
     const { error } = await sb.from('activity').insert({ action: 'ai.draft', entity_type: 'deck', label: fileName, details: { ...usage, ...extra } });
@@ -143,6 +163,27 @@ async function logDraft(fileName: string, usage: DraftUsage, extra: { outcome: '
   } catch (e) {
     console.warn('Activity log: AI draft not recorded:', (e as Error).message);
   }
+}
+
+/** The existing project, field by field, for an update. */
+function describeProject(p: ProjectContext) {
+  const list = (items: string[]) => (items.length ? items.map((x) => `\n  - ${x}`).join('') : ' (none)');
+  return [
+    `Title: ${p.title}`,
+    `Clients: ${p.client_names.join(', ') || '(none)'}`,
+    `Project types: ${p.type_names.join(', ') || '(none)'}`,
+    `Year: ${p.year ?? '(none)'}`,
+    `Status: ${p.status}${p.status_note ? ` (${p.status_note})` : ''}`,
+    `One-liner: ${p.one_liner || '(empty)'}`,
+    `Summary: ${p.summary || '(empty)'}`,
+    `Objective: ${p.objective || '(empty)'}`,
+    `Concept: ${p.concept || '(empty)'}`,
+    `AI touchpoints:${list(p.touchpoints)}`,
+    `Output summary: ${p.output_summary || '(empty)'}`,
+    `Deliverables:${list(p.deliverables)}`,
+    `Turnaround / result: ${p.turnaround || '(empty)'}`,
+    `Key figures:${list(p.key_figures)}`,
+  ].join('\n');
 }
 
 export async function POST(req: Request) {
@@ -183,6 +224,8 @@ export async function POST(req: Request) {
         `Existing capabilities: ${body.lists.capabilities.join(', ') || '(none)'}`,
         `Existing AI tools: ${body.lists.tools.join(', ') || '(none)'}`,
         '',
+        ...(body.project ? ['', 'Existing project to update:', describeProject(body.project)] : []),
+        '',
         `Deck file: ${body.fileName}`,
         '',
         deckText,
@@ -195,7 +238,10 @@ export async function POST(req: Request) {
     content.push({ type: 'text', text: `Preview of ${p.id}:` });
     content.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } });
   }
-  content.push({ type: 'text', text: 'Draft the projects this deck presents.' });
+  content.push({
+    type: 'text',
+    text: body.project ? 'Draft the existing project above from this deck: one project only.' : 'Draft the projects this deck presents.',
+  });
 
   const request = {
     model: MODEL,
@@ -241,17 +287,17 @@ export async function POST(req: Request) {
     };
     // A failed draft is still billed, so the cost goes back (and into the activity log) either way.
     if (message.stop_reason === 'refusal') {
-      await logDraft(body.fileName, usage, { outcome: 'declined' });
+      await logDraft(body.fileName, usage, { outcome: 'declined', updating: body.project?.title });
       return NextResponse.json({ error: "Claude couldn't draft from this deck. Try removing sensitive slides, or create the project by hand.", usage }, { status: 422 });
     }
     if (message.stop_reason === 'max_tokens') {
-      await logDraft(body.fileName, usage, { outcome: 'too_long' });
+      await logDraft(body.fileName, usage, { outcome: 'too_long', updating: body.project?.title });
       return NextResponse.json({ error: 'This deck is too long to draft in one go. Split it into smaller files.', usage }, { status: 422 });
     }
     const text = message.content.find((b) => b.type === 'text');
     if (!text || text.type !== 'text') throw new Error('No draft came back.');
     const drafted = JSON.parse(text.text) as { projects: { title: string }[] };
-    await logDraft(body.fileName, usage, { outcome: 'drafted', projects: drafted.projects.map((p) => p.title) });
+    await logDraft(body.fileName, usage, { outcome: 'drafted', projects: drafted.projects.map((p) => p.title), updating: body.project?.title });
     return NextResponse.json({ ...drafted, usage });
   } catch (err) {
     if (err instanceof Anthropic.AuthenticationError) {

@@ -1,12 +1,12 @@
 'use client';
 
 import { isTouchpointKind } from '../touchpoints';
-import { NOTE_FIELDS, type DraftEstimate, type DraftUsage, type ListNames, type ParsedDeck, type ProjectDraft, type ReviewerNote } from './types';
+import { NOTE_FIELDS, type DraftEstimate, type DraftUsage, type ListNames, type ParsedDeck, type ProjectContext, type ProjectDraft, type ReviewerNote } from './types';
 
 /** Claude looks at this many pictures per deck at most; the biggest are sent first. */
 const MAX_PREVIEWS = 60;
 
-function post(mode: 'estimate' | 'draft', deck: ParsedDeck, lists: ListNames) {
+function post(mode: 'estimate' | 'draft', deck: ParsedDeck, lists: ListNames, project?: ProjectContext) {
   const previews = deck.assets
     .filter((a) => a.thumb && !a.decorative)
     .sort((a, b) => b.width * b.height - a.width * a.height)
@@ -30,13 +30,14 @@ function post(mode: 'estimate' | 'draft', deck: ParsedDeck, lists: ListNames) {
       })),
       previews,
       lists,
+      project,
     }),
   });
 }
 
 /** Prices a deck's draft without running it. Null when no AI key is set on the server. */
-export async function estimateDeck(deck: ParsedDeck, lists: ListNames): Promise<DraftEstimate | null> {
-  const res = await post('estimate', deck, lists);
+export async function estimateDeck(deck: ParsedDeck, lists: ListNames, project?: ProjectContext): Promise<DraftEstimate | null> {
+  const res = await post('estimate', deck, lists, project);
   if (res.status === 501) return null;
   const json = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(json.error || `The cost couldn't be worked out (${res.status}).`);
@@ -53,9 +54,9 @@ export class DraftError extends Error {
   }
 }
 
-/** Drafts with Claude through /api/import/draft. */
-export async function draftDeck(deck: ParsedDeck, lists: ListNames): Promise<{ drafts: ProjectDraft[]; usage: DraftUsage }> {
-  const res = await post('draft', deck, lists);
+/** Drafts with Claude through /api/import/draft. With `project`, drafts that one existing project from the deck. */
+export async function draftDeck(deck: ParsedDeck, lists: ListNames, project?: ProjectContext): Promise<{ drafts: ProjectDraft[]; usage: DraftUsage }> {
+  const res = await post('draft', deck, lists, project);
   const json = await res.json().catch(() => ({}));
   if (!res.ok) throw new DraftError(json.error || `Drafting failed (${res.status}).`, json.usage);
   return { drafts: (json.projects as ProjectDraft[]).map((d) => tidy(d, deck)), usage: json.usage };
@@ -78,6 +79,8 @@ function tidy(d: ProjectDraft, deck: ParsedDeck): ProjectDraft {
     cover_asset_id: cover || asset_ids.find((id) => deck.assets.find((a) => a.id === id)?.kind === 'image') || '',
     video_links: d.video_links.filter((l) => deck.links.includes(l)),
     type_names: Array.isArray(d.type_names) ? d.type_names : [],
+    status_note: d.status_note ?? '',
+    key_figures: (d.key_figures ?? []).filter((k) => k.value?.trim()),
     // One of each kind, from the known list.
     touchpoints: d.touchpoints.filter((t, i, all) => isTouchpointKind(t.kind) && all.findIndex((x) => x.kind === t.kind) === i),
     // Older or odd replies may send plain strings; those are about the whole project.
@@ -106,6 +109,7 @@ function basicDraft(deck: ParsedDeck): ProjectDraft {
     type_names: [],
     year: 0,
     status: 'concept',
+    status_note: '',
     one_liner: '',
     summary: longest.replace(/\n/g, ' ').slice(0, 300),
     objective: '',
@@ -113,6 +117,7 @@ function basicDraft(deck: ParsedDeck): ProjectDraft {
     touchpoints: [],
     output_summary: '',
     turnaround: '',
+    key_figures: [],
     deliverables: [],
     capability_names: [],
     tool_names: [],

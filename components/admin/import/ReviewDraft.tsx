@@ -112,6 +112,7 @@ export function ReviewDraft({ review: r, deck }: { review: Review; deck: ParsedD
               value={d.status}
               onValueChange={(v) => onDraft({ status: v as ProjectStatus })}
             />
+            <InputField label="Status note" helper='Optional, e.g. "Episode 1"' value={d.status_note} onChange={(e) => onDraft({ status_note: e.target.value })} />
           </div>
           {noteList('type', 'year', 'status')}
         </Section>
@@ -224,6 +225,20 @@ export function ReviewDraft({ review: r, deck }: { review: Review; deck: ParsedD
             />
             {noteList('output')}
             <Textarea label="Turnaround / result" rows={2} maxLength={400} value={d.turnaround} onChange={(e) => onDraft({ turnaround: e.target.value })} />
+            <Textarea
+              label="Key figures"
+              helper="One per line: the figure, a dot, then what it measures. For example: 13 days · Storyboard lock to final approval"
+              rows={2}
+              value={d.key_figures.map((k) => (k.label ? `${k.value} · ${k.label}` : k.value)).join('\n')}
+              onChange={(e) =>
+                onDraft({
+                  key_figures: e.target.value.split('\n').map((line) => {
+                    const [value, ...rest] = line.split(' · ');
+                    return { value, label: rest.join(' · ') };
+                  }),
+                })
+              }
+            />
             {noteList('turnaround')}
             <InputField
               label="Capability tags"
