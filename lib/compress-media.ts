@@ -41,7 +41,8 @@ export async function compressMedia(file: File, onProgress?: (p: number) => void
   const mb = await import('mediabunny');
   const input = new mb.Input({ source: new mb.BlobSource(file), formats: mb.ALL_FORMATS });
   const isVideo = Boolean(await input.getPrimaryVideoTrack());
-  const duration = Math.max(1, await input.computeDuration());
+  const seconds = await input.computeDuration();
+  const duration = Number.isFinite(seconds) ? Math.max(1, seconds) : 60;
 
   const output = new mb.Output({
     format: new mb.Mp4OutputFormat({ fastStart: 'in-memory' }),
@@ -55,7 +56,8 @@ export async function compressMedia(file: File, onProgress?: (p: number) => void
     const scale = long > MAX_EDGE ? MAX_EDGE / long : 1;
     // Even numbers: encoders reject odd sizes.
     const even = (n: number) => Math.max(2, Math.round((n * scale) / 2) * 2);
-    const bitrate = Math.min(6_000_000, Math.max(700_000, (TARGET_BYTES * 8) / duration - AUDIO_BITRATE));
+    // Whole bits per second: Mediabunny rejects fractions.
+    const bitrate = Math.round(Math.min(6_000_000, Math.max(700_000, (TARGET_BYTES * 8) / duration - AUDIO_BITRATE)));
     video = { codec: 'avc', width: even(track.displayWidth), height: even(track.displayHeight), fit: 'contain', bitrate, forceTranscode: true };
   }
 
