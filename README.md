@@ -237,9 +237,17 @@ when: projects created, edited, published, featured, trashed, restored or
 deleted; pictures and videos added or removed; clients, types and tags added,
 renamed or removed; site settings changed; and every AI draft
 from Import from deck, with its tokens and cost. Changes made together read as
-one line ("Created Blinkie as a draft with 16 pictures"). At the top: AI spend
-this month and all time, and how many projects were drafted with AI. Filter by
-area or search by project, person or file; project names link to the editor.
+one line ("Created Blinkie as a draft with 16 pictures"). Pick a period at the
+top (all time, a year, a month or your own dates); the cards show that period's
+AI spend, tokens used and projects drafted with AI, and the list shows only its
+changes. Filter by area or search by project, person or file; project names link
+to the editor.
+
+AI costs count every attempt: when Claude declines a deck and the fallback model
+(Claude Sonnet 5 for Sonnet 5.5) finishes it, both are billed and both are
+logged, except a decline before any output in a category Anthropic doesn't
+charge for. Drafts whose reply can't be read are logged too, since they are
+billed. Prices live in `lib/import/pricing.ts`.
 
 **Set it up once:** in Supabase → SQL Editor, run
 `supabase/migrations/0005_activity.sql`. Logging starts from then (earlier

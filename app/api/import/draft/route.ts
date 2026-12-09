@@ -2,7 +2,8 @@ import Anthropic from '@anthropic-ai/sdk';
 import { NextResponse } from 'next/server';
 import { isRequestAdmin } from '@/lib/server-admin';
 import { getServerClient } from '@/lib/supabase/server';
-import { PRICES, costOf, outputRange } from '@/lib/import/pricing';
+import { costOf, labelOf, outputRange } from '@/lib/import/pricing';
+import { usageOf } from '@/lib/import/usage';
 import { TOUCHPOINTS, TOUCHPOINT_KINDS } from '@/lib/touchpoints';
 import { NOTE_FIELDS, type DraftEstimate, type DraftUsage, type ListNames, type ProjectContext } from '@/lib/import/types';
 
@@ -155,7 +156,7 @@ const OUTPUT_SCHEMA = {
 };
 
 /** Records a billed draft in the activity log. The log is a record, so a failure here never fails the draft. */
-async function logDraft(fileName: string, usage: DraftUsage, extra: { outcome: 'drafted' | 'declined' | 'too_long'; projects?: string[]; updating?: string }) {
+async function logDraft(fileName: string, usage: DraftUsage, extra: { outcome: 'drafted' | 'declined' | 'too_long' | 'unreadable'; projects?: string[]; updating?: string }) {
   try {
     const sb = await getServerClient();
     const { error } = await sb.from('activity').insert({ action: 'ai.draft', entity_type: 'deck', label: fileName, details: { ...usage, ...extra } });
@@ -261,7 +262,7 @@ export async function POST(req: Request) {
       const at = (output_tokens: number) => costOf({ model: MODEL, input_tokens, output_tokens }) ?? 0;
       return NextResponse.json({
         model: MODEL,
-        model_label: PRICES[MODEL]?.label ?? MODEL,
+        model_label: labelOf(MODEL),
         input_tokens,
         output_tokens: [outLow, outHigh],
         cost: [at(outLow), at(outHigh)],
@@ -275,16 +276,8 @@ export async function POST(req: Request) {
       fallbacks: 'default',
     });
     const message = await stream.finalMessage();
-    // `model` is the model that answered: a fallback model if the first one declined.
-    const usage: DraftUsage = {
-      model: message.model,
-      model_label: PRICES[message.model]?.label ?? message.model,
-      input_tokens: message.usage.input_tokens,
-      output_tokens: message.usage.output_tokens,
-      cache_creation_input_tokens: message.usage.cache_creation_input_tokens,
-      cache_read_input_tokens: message.usage.cache_read_input_tokens,
-      cost: costOf({ ...message.usage, model: message.model }),
-    };
+    // Every attempt's tokens and cost; `model` is the model that answered.
+    const usage = usageOf(message, MODEL);
     // A failed draft is still billed, so the cost goes back (and into the activity log) either way.
     if (message.stop_reason === 'refusal') {
       await logDraft(body.fileName, usage, { outcome: 'declined', updating: body.project?.title });
@@ -295,8 +288,17 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'This deck is too long to draft in one go. Split it into smaller files.', usage }, { status: 422 });
     }
     const text = message.content.find((b) => b.type === 'text');
-    if (!text || text.type !== 'text') throw new Error('No draft came back.');
-    const drafted = JSON.parse(text.text) as { projects: { title: string }[] };
+    let drafted: { projects: { title: string }[] } | null = null;
+    try {
+      if (text?.type === 'text') drafted = JSON.parse(text.text);
+    } catch {
+      drafted = null;
+    }
+    if (!drafted || !Array.isArray(drafted.projects)) {
+      // Billed all the same, so it goes in the log.
+      await logDraft(body.fileName, usage, { outcome: 'unreadable', updating: body.project?.title });
+      return NextResponse.json({ error: "Claude's draft couldn't be read. Try again.", usage }, { status: 502 });
+    }
     await logDraft(body.fileName, usage, { outcome: 'drafted', projects: drafted.projects.map((p) => p.title), updating: body.project?.title });
     return NextResponse.json({ ...drafted, usage });
   } catch (err) {
