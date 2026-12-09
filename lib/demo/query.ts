@@ -7,7 +7,8 @@ export type Filter =
   | { op: 'in'; col: string; val: unknown[] }
   | { op: 'is'; col: string; val: unknown }
   | { op: 'not'; col: string; val: unknown }
-  | { op: 'contains'; col: string; val: unknown[] };
+  | { op: 'contains'; col: string; val: unknown[] }
+  | { op: 'gte' | 'lt'; col: string; val: string | number };
 
 export interface QuerySpec {
   table: string;
@@ -76,6 +77,14 @@ export class DemoQuery implements PromiseLike<QueryResult> {
   }
   contains(col: string, val: unknown[]) {
     this.spec.filters.push({ op: 'contains', col, val });
+    return this;
+  }
+  gte(col: string, val: string | number) {
+    this.spec.filters.push({ op: 'gte', col, val });
+    return this;
+  }
+  lt(col: string, val: string | number) {
+    this.spec.filters.push({ op: 'lt', col, val });
     return this;
   }
   order(col: string, opts?: { ascending?: boolean }) {

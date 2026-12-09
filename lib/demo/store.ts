@@ -106,6 +106,11 @@ function matches(r: Row, f: Filter) {
       return v !== f.val;
     case 'contains':
       return Array.isArray(v) && f.val.every((x) => v.includes(x));
+    // Timestamps are ISO strings in UTC, so they compare as text.
+    case 'gte':
+      return v !== null && (v as string | number) >= f.val;
+    case 'lt':
+      return v !== null && (v as string | number) < f.val;
   }
 }
 

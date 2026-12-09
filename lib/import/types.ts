@@ -87,14 +87,33 @@ export interface ProjectDraft {
 }
 
 /** Tokens Claude used for one draft, and what that cost in US$ (null for a model with no known price). */
+/** One model's go at a draft. There are two when the first model declined and a fallback model took over. */
+export interface DraftAttempt {
+  model: string;
+  model_label: string;
+  input_tokens: number;
+  output_tokens: number;
+  cache_creation_input_tokens: number;
+  cache_read_input_tokens: number;
+  /** False for a decline Anthropic doesn't charge for (before any output, in an unbilled category). */
+  billed: boolean;
+  /** What this attempt cost: 0 when not billed, null for a model not in the price table. */
+  cost: number | null;
+}
+
+/** What a draft used and cost, all attempts together. `model` is the model that answered. */
 export interface DraftUsage {
   model: string;
+  /** "Claude Sonnet 5.5", or "Claude Sonnet 5.5 → Claude Sonnet 5" after a fallback. */
   model_label: string;
   input_tokens: number;
   output_tokens: number;
   cache_creation_input_tokens: number | null;
   cache_read_input_tokens: number | null;
+  /** Null when any billed attempt ran on a model not in the price table. */
   cost: number | null;
+  /** Each attempt on its own. Missing on entries logged before 9 Dec 2026. */
+  attempts?: DraftAttempt[];
 }
 
 /** The price of drafting a deck, before it runs: input is counted exactly, output is a range. */

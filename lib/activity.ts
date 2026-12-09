@@ -214,6 +214,7 @@ export function describe(g: ActivityGroup): { before: string; name: string | nul
       const d = g.details as Partial<DraftUsage> & { outcome?: string; projects?: string[] };
       if (d.outcome === 'declined') return { before: `AI declined to draft ${name}`, name: null, after: '' };
       if (d.outcome === 'too_long') return { before: `AI draft of ${name} stopped: deck too long`, name: null, after: '' };
+      if (d.outcome === 'unreadable') return { before: `AI draft of ${name} failed: the reply couldn't be read`, name: null, after: '' };
       const n = d.projects?.length ?? 0;
       return { before: `Drafted ${n} project${n === 1 ? '' : 's'} with AI from ${name}`, name: null, after: d.projects?.length ? `: ${list(d.projects)}` : '' };
     }

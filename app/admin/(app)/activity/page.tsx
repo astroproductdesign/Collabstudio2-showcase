@@ -4,17 +4,21 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
   Button,
+  DatePicker,
+  Dropdown,
   EmptyState,
   FilterChipGroup,
   InfoBanner,
   PageHeader,
   SearchInput,
+  SegmentedControl,
   StatCard,
   StatGrid,
   Table,
+  type DateRange,
   type TableColumn,
 } from '@collabrium/ui';
-import { ClockCounterClockwise, CurrencyDollar, Sparkle } from '@phosphor-icons/react';
+import { ClockCounterClockwise, Cpu, CurrencyDollar, Sparkle } from '@phosphor-icons/react';
 import { useAdmin } from '@/components/admin/AdminContext';
 import { AdminShell } from '@/components/admin/AdminShell';
 import shared from '@/components/admin/admin.module.css';
@@ -33,6 +37,15 @@ const AREAS: { value: ActivityArea | 'all'; label: string }[] = [
   { value: 'settings', label: 'Site settings' },
 ];
 
+type PeriodKind = 'all' | 'year' | 'month' | 'dates';
+
+const PERIODS: { value: PeriodKind; label: string }[] = [
+  { value: 'all', label: 'All time' },
+  { value: 'year', label: 'Year' },
+  { value: 'month', label: 'Month' },
+  { value: 'dates', label: 'Dates' },
+];
+
 type AiRow = Pick<ActivityRow, 'created_at' | 'details'>;
 
 function when(iso: string) {
@@ -45,7 +58,53 @@ function when(iso: string) {
   return `${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: d.getFullYear() === today.getFullYear() ? undefined : 'numeric' })}, ${time}`;
 }
 
-const costOfRow = (r: Pick<ActivityRow, 'details'>) => (r.details as Partial<DraftUsage>).cost ?? 0;
+const usageOf = (r: Pick<ActivityRow, 'details'>) => r.details as Partial<DraftUsage>;
+const costOfRow = (r: Pick<ActivityRow, 'details'>) => usageOf(r).cost ?? 0;
+/** Everything Claude read (fresh and cached) and wrote, thinking included. */
+function tokensOf(r: Pick<ActivityRow, 'details'>) {
+  const u = usageOf(r);
+  const input = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);
+  const output = u.output_tokens ?? 0;
+  return { input, output, total: input + output };
+}
+
+// Periods are in the viewer's own time zone: "November" starts at local midnight on the 1st.
+const monthKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+const isoDate = (d: Date) => `${monthKey(d)}-${String(d.getDate()).padStart(2, '0')}`;
+function localDay(iso: string) {
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(y, m - 1, d);
+}
+const monthName = (d: Date) => d.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
+const dayName = (d: Date) => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+/** "24 – 30 Nov 2026", "24 Nov – 3 Dec 2026", or one day. */
+function spanName(from: Date, last: Date) {
+  if (from.getTime() === last.getTime()) return dayName(from);
+  if (from.getFullYear() !== last.getFullYear()) return `${dayName(from)} – ${dayName(last)}`;
+  const start = from.getMonth() === last.getMonth() ? String(from.getDate()) : from.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  return `${start} – ${dayName(last)}`;
+}
+
+/** The chosen period as a half-open range [from, to), or null for all time. */
+function boundsOf(kind: PeriodKind, year: string, month: string, range: DateRange | null) {
+  if (kind === 'year') {
+    const y = Number(year);
+    return { from: new Date(y, 0, 1), to: new Date(y + 1, 0, 1), label: year };
+  }
+  if (kind === 'month') {
+    const from = localDay(`${month}-01`);
+    return { from, to: new Date(from.getFullYear(), from.getMonth() + 1, 1), label: monthName(from) };
+  }
+  if (kind === 'dates' && range?.start) {
+    const from = localDay(range.start);
+    const last = localDay(range.end || range.start);
+    const to = new Date(last.getFullYear(), last.getMonth(), last.getDate() + 1);
+    return { from, to, label: spanName(from, last) };
+  }
+  return null;
+}
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 export default function ActivityPage() {
   const { sb } = useAdmin();
@@ -56,25 +115,73 @@ export default function ActivityPage() {
   const [area, setArea] = useState<ActivityArea | 'all'>('all');
   const [search, setSearch] = useState('');
 
+  const today = useMemo(() => new Date(), []);
+  const [first, setFirst] = useState<Date>(today);
+  const [kind, setKind] = useState<PeriodKind>('all');
+  const [year, setYear] = useState(String(today.getFullYear()));
+  const [month, setMonth] = useState(monthKey(today));
+  const [range, setRange] = useState<DateRange | null>(null);
+
+  const bounds = useMemo(() => boundsOf(kind, year, month, range), [kind, year, month, range]);
+  const from = bounds?.from.toISOString();
+  const to = bounds?.to.toISOString();
+  const periodLabel = bounds?.label ?? (kind === 'dates' ? 'Pick dates' : 'All time');
+
+  // The earliest entry: the Year and Month lists start there.
+  useEffect(() => {
+    sb.from('activity')
+      .select('created_at')
+      .order('created_at', { ascending: true })
+      .limit(1)
+      .then(({ data }) => {
+        const at = (data as { created_at: string }[] | null)?.[0]?.created_at;
+        if (at) setFirst(new Date(at));
+      });
+  }, [sb]);
+
   const load = useCallback(async () => {
-    const [log, usage] = await Promise.all([
-      sb.from('activity').select('*').order('created_at', { ascending: false }).limit(limit + 1),
-      // Every AI draft, for the totals (small rows: time and cost).
-      sb.from('activity').select('created_at, details').eq('action', 'ai.draft'),
-    ]);
-    if (log.error) {
+    let log = sb.from('activity').select('*');
+    // Every AI draft in the period, for the totals (small rows: time, tokens and cost).
+    let usage = sb.from('activity').select('created_at, details').eq('action', 'ai.draft');
+    if (from && to) {
+      log = log.gte('created_at', from).lt('created_at', to);
+      usage = usage.gte('created_at', from).lt('created_at', to);
+    }
+    const [logRes, usageRes] = await Promise.all([log.order('created_at', { ascending: false }).limit(limit + 1), usage]);
+    if (logRes.error) {
       // Most likely the migration hasn't been run yet.
       setMissing(true);
       setRows([]);
       return;
     }
-    setRows((log.data ?? []) as ActivityRow[]);
-    setAi((usage.data ?? []) as AiRow[]);
-  }, [sb, limit]);
+    setRows((logRes.data ?? []) as ActivityRow[]);
+    setAi((usageRes.data ?? []) as AiRow[]);
+  }, [sb, limit, from, to]);
 
   useEffect(() => {
     load();
   }, [load]);
+
+  const years = useMemo(() => {
+    const list: string[] = [];
+    for (let y = today.getFullYear(); y >= first.getFullYear(); y--) list.push(String(y));
+    return list;
+  }, [first, today]);
+
+  const months = useMemo(() => {
+    const list: { value: string; label: string }[] = [];
+    const start = new Date(first.getFullYear(), first.getMonth(), 1);
+    for (let d = new Date(today.getFullYear(), today.getMonth(), 1); d >= start; d = new Date(d.getFullYear(), d.getMonth() - 1, 1)) {
+      list.push({ value: monthKey(d), label: monthName(d) });
+    }
+    return list;
+  }, [first, today]);
+
+  // A new period starts from its newest entries again.
+  const pick = <T,>(set: (v: T) => void) => (v: T) => {
+    set(v);
+    setLimit(PAGE);
+  };
 
   const more = (rows?.length ?? 0) > limit;
   const groups = useMemo(() => groupActivity((rows ?? []).slice(0, limit)), [rows, limit]);
@@ -93,14 +200,16 @@ export default function ActivityPage() {
   });
 
   const totals = useMemo(() => {
-    const now = new Date();
-    const thisMonth = ai.filter((r) => {
-      const d = new Date(r.created_at);
-      return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth();
-    });
-    const sum = (list: AiRow[]) => list.reduce((s, r) => s + costOfRow(r), 0);
-    const projects = ai.reduce((s, r) => s + (((r.details as { projects?: string[] }).projects?.length) ?? 0), 0);
-    return { month: sum(thisMonth), monthDecks: thisMonth.length, all: sum(ai), decks: ai.length, projects };
+    const cost = ai.reduce((s, r) => s + costOfRow(r), 0);
+    const tokens = ai.reduce(
+      (s, r) => {
+        const t = tokensOf(r);
+        return { input: s.input + t.input, output: s.output + t.output };
+      },
+      { input: 0, output: 0 },
+    );
+    const projects = ai.reduce((s, r) => s + ((r.details as { projects?: string[] }).projects?.length ?? 0), 0);
+    return { cost, decks: ai.length, tokens, projects };
   }, [ai]);
 
   const columns: TableColumn<ActivityGroup>[] = [
@@ -134,13 +243,28 @@ export default function ActivityPage() {
       sortValue: (g) => (g.action === 'ai.draft' ? costOfRow(g) : -1),
       render: (g) => {
         if (g.action !== 'ai.draft') return null;
-        const u = g.details as Partial<DraftUsage>;
+        const u = usageOf(g);
+        const unbilled = u.attempts?.filter((a) => !a.billed).length ?? 0;
         return (
           <span className={styles.cost}>
             <span>{u.cost === undefined || u.cost === null ? '—' : formatUsd(u.cost)}</span>
-            <span className={shared.muted}>
-              {`${formatTokens(u.input_tokens ?? 0)} in · ${formatTokens(u.output_tokens ?? 0)} out${u.model_label ? ` · ${u.model_label}` : ''}`}
-            </span>
+            <span className={shared.muted}>{[u.model_label, unbilled ? 'decline not charged' : ''].filter(Boolean).join(' · ')}</span>
+          </span>
+        );
+      },
+    },
+    {
+      key: 'tokens',
+      header: 'Tokens',
+      sortable: true,
+      sortValue: (g) => (g.action === 'ai.draft' ? tokensOf(g).total : -1),
+      render: (g) => {
+        if (g.action !== 'ai.draft') return null;
+        const t = tokensOf(g);
+        return (
+          <span className={styles.cost} title={`${t.input.toLocaleString('en-GB')} in, ${t.output.toLocaleString('en-GB')} out`}>
+            <span>{formatTokens(t.total)}</span>
+            <span className={shared.muted}>{`${formatTokens(t.input)} in · ${formatTokens(t.output)} out`}</span>
           </span>
         );
       },
@@ -156,10 +280,35 @@ export default function ActivityPage() {
           </InfoBanner>
         )}
 
+        <div className={styles.period}>
+          <SegmentedControl aria-label="Period" options={PERIODS} value={kind} onValueChange={pick((v: string) => setKind(v as PeriodKind))} />
+          {kind === 'year' && (
+            <Dropdown label="Year" hideLabel options={years.map((y) => ({ value: y, label: y }))} value={year} onValueChange={pick(setYear)} />
+          )}
+          {kind === 'month' && <Dropdown label="Month" hideLabel options={months} value={month} onValueChange={pick(setMonth)} />}
+          {kind === 'dates' && (
+            <DatePicker
+              label="Dates"
+              hideLabel
+              mode="range"
+              placeholder="Pick a start and end date"
+              min={isoDate(first)}
+              max={isoDate(today)}
+              value={range}
+              onValueChange={pick(setRange)}
+            />
+          )}
+        </div>
+
         <StatGrid>
-          <StatCard label="AI spend this month" value={formatUsd(totals.month)} icon={CurrencyDollar} description={`${totals.monthDecks} deck${totals.monthDecks === 1 ? '' : 's'} drafted`} />
-          <StatCard label="AI spend, all time" value={formatUsd(totals.all)} icon={CurrencyDollar} description={`${totals.decks} deck${totals.decks === 1 ? '' : 's'} drafted`} />
-          <StatCard label="Projects drafted with AI" value={String(totals.projects)} icon={Sparkle} description="Across all imported decks" />
+          <StatCard label="AI spend" value={formatUsd(totals.cost)} icon={CurrencyDollar} description={`${periodLabel} · ${plural(totals.decks, 'deck')} drafted`} />
+          <StatCard
+            label="Tokens used"
+            value={formatTokens(totals.tokens.input + totals.tokens.output)}
+            icon={Cpu}
+            description={`${formatTokens(totals.tokens.input)} in · ${formatTokens(totals.tokens.output)} out`}
+          />
+          <StatCard label="Projects drafted with AI" value={String(totals.projects)} icon={Sparkle} description={periodLabel} />
         </StatGrid>
 
         <div className={styles.controls}>
@@ -184,8 +333,12 @@ export default function ActivityPage() {
             return `${d.before}${d.name ?? ''}${d.after}`;
           }}
           empty={
-            <EmptyState variant="section" icon={ClockCounterClockwise} heading={groups.length ? 'Nothing matches' : 'No activity yet'}>
-              {groups.length ? 'Try another filter or search.' : 'Changes to projects, lists and settings show here as they happen.'}
+            <EmptyState
+              variant="section"
+              icon={ClockCounterClockwise}
+              heading={groups.length ? 'Nothing matches' : bounds ? `No activity in ${bounds.label}` : 'No activity yet'}
+            >
+              {groups.length ? 'Try another filter or search.' : bounds ? 'Pick another period.' : 'Changes to projects, lists and settings show here as they happen.'}
             </EmptyState>
           }
         />

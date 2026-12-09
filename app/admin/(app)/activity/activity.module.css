@@ -8,6 +8,22 @@
   gap: var(--spacing-12);
 }
 
+.period {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-12);
+}
+
+.period > :first-child {
+  flex: none;
+  white-space: nowrap;
+}
+
+.period > :not(:first-child) {
+  flex: 0 1 calc(var(--spacing-120) * 2.5);
+}
+
 .controls > :last-child {
   flex: 0 1 calc(var(--spacing-120) * 2.5);
 }
