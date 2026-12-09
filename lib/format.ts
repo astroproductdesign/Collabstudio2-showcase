@@ -118,3 +118,8 @@ export function embedProvider(raw: string) {
   if (u.includes('drive.google')) return 'Google Drive';
   return 'Video';
 }
+
+/** An uploaded video's cover still sits next to it in storage: …/abc.mp4 → …/abc.poster.jpg. Takes a path or its URL. */
+export function posterPath(video: string) {
+  return video.replace(/\.[^./]+$/, '') + '.poster.jpg';
+}

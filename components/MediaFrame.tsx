@@ -2,9 +2,10 @@
 
 import { useState } from 'react';
 import { FilmSlate, MusicNotes, Play } from '@phosphor-icons/react';
-import { aspectRatio, toEmbedUrl } from '@/lib/format';
+import { aspectRatio, posterPath, toEmbedUrl } from '@/lib/format';
 import type { Aspect, Media, MediaKind } from '@/lib/types';
 import styles from './MediaFrame.module.css';
+import { usePoster } from './usePoster';
 
 type FrameMedia = Pick<Media, 'kind' | 'url' | 'aspect' | 'caption'>;
 
@@ -51,25 +52,40 @@ export function MediaFrame({
   );
 }
 
+/**
+ * A player that downloads nothing until it is played: it shows the video's cover still.
+ * Older uploads have no still, so those load just enough to show their first frame.
+ */
+function VideoPlayer({ media }: { media: FrameMedia }) {
+  const poster = usePoster(media.url);
+  return (
+    <video
+      src={media.url}
+      poster={poster ?? undefined}
+      controls
+      controlsList="nodownload noremoteplayback"
+      disablePictureInPicture
+      playsInline
+      preload={poster === null ? 'metadata' : 'none'}
+      aria-label={media.caption ?? 'Video'}
+    />
+  );
+}
+
+/** A video tile: its cover still, or (for older uploads without one) the video's frame at 0.5 s. */
+function VideoThumb({ url, alt }: { url: string; alt: string }) {
+  const [noStill, setNoStill] = useState(false);
+  if (noStill) return <video src={`${url}#t=0.5`} muted playsInline preload="metadata" aria-hidden tabIndex={-1} />;
+  return <img src={posterPath(url)} alt={alt} loading="lazy" onError={() => setNoStill(true)} />;
+}
+
 function MediaBody({ media, mode }: { media: FrameMedia; mode: 'player' | 'thumb' }) {
   const alt = media.caption ?? '';
   if (media.kind === 'audio') return <AudioBody media={media} mode={mode} />;
   if (media.kind === 'image') return <img src={media.url} alt={alt} loading="lazy" />;
 
   if (media.kind === 'video') {
-    return mode === 'player' ? (
-      <video
-        src={media.url}
-        controls
-        controlsList="nodownload noremoteplayback"
-        disablePictureInPicture
-        playsInline
-        preload="metadata"
-        aria-label={media.caption ?? 'Video'}
-      />
-    ) : (
-      <video src={`${media.url}#t=0.5`} muted playsInline preload="metadata" aria-hidden tabIndex={-1} />
-    );
+    return mode === 'player' ? <VideoPlayer media={media} /> : <VideoThumb key={media.url} url={media.url} alt={alt} />;
   }
 
   const embed = toEmbedUrl(media.url);

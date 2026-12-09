@@ -1,6 +1,7 @@
 'use client';
 
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { posterPath } from './format';
 import { MEDIA_BUCKET } from './supabase/config';
 import type { Aspect, MediaKind } from './types';
 
@@ -73,7 +74,71 @@ export async function uploadToStorage(sb: SupabaseClient, path: string, file: Fi
 
 export async function removeFromStorage(sb: SupabaseClient, paths: (string | null | undefined)[]) {
   const list = paths.filter(Boolean) as string[];
-  if (list.length) await sb.storage.from(MEDIA_BUCKET).remove(list);
+  // A video's cover still goes with it. Removing one that isn't there is harmless.
+  const stills = list.filter((p) => /\.(mp4|m4v|mov|webm|ogv)$/i.test(p)).map(posterPath);
+  if (list.length) await sb.storage.from(MEDIA_BUCKET).remove([...list, ...stills]);
+}
+
+const POSTER_MAX_EDGE = 1280;
+
+/**
+ * Grabs a video's frame at 0.5 s as a JPEG, at most 1280 px on the long edge.
+ * Takes the file being uploaded or the URL of one already stored. Null when the browser can't read it.
+ */
+export function grabPoster(video: File | string): Promise<Blob | null> {
+  return new Promise((resolve) => {
+    const v = document.createElement('video');
+    const local = typeof video !== 'string';
+    const src = local ? URL.createObjectURL(video) : video;
+    // A stored video comes from another origin; it must allow reading its pixels.
+    if (!local) v.crossOrigin = 'anonymous';
+    v.muted = true;
+    v.playsInline = true;
+    v.preload = 'auto';
+    let settled = false;
+    const done = (blob: Blob | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (local) URL.revokeObjectURL(src);
+      v.removeAttribute('src');
+      v.load();
+      resolve(blob);
+    };
+    const timer = setTimeout(() => done(null), 20_000);
+    v.onloadedmetadata = () => {
+      v.currentTime = Math.min(0.5, (v.duration || 1) / 2);
+    };
+    v.onseeked = () => {
+      const scale = Math.min(1, POSTER_MAX_EDGE / Math.max(v.videoWidth, v.videoHeight, 1));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(v.videoWidth * scale);
+      canvas.height = Math.round(v.videoHeight * scale);
+      if (!canvas.width || !canvas.height) return done(null);
+      try {
+        canvas.getContext('2d')!.drawImage(v, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob(done, 'image/jpeg', 0.82);
+      } catch {
+        done(null);
+      }
+    };
+    v.onerror = () => done(null);
+    v.src = src;
+  });
+}
+
+/**
+ * Saves a video's cover still next to it, so tiles and players can show a picture
+ * without downloading the video. Best effort: a video without one still works.
+ */
+export async function uploadPoster(sb: SupabaseClient, videoPath: string, video: File | string) {
+  const blob = await grabPoster(video);
+  if (!blob) return false;
+  const file = new File([blob], 'poster.jpg', { type: 'image/jpeg' });
+  const { error } = await sb.storage
+    .from(MEDIA_BUCKET)
+    .upload(posterPath(videoPath), file, { cacheControl: '31536000', upsert: true, contentType: 'image/jpeg' });
+  return !error;
 }
 
 /**

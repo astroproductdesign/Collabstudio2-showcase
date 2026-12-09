@@ -378,7 +378,8 @@ function CardMedia({
           muted
           loop
           playsInline
-          preload="metadata"
+          // Nothing downloads until the card plays: the still shows until then.
+          preload="none"
           disablePictureInPicture
           aria-hidden
           tabIndex={-1}

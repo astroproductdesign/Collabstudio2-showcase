@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Badge,
   Button,
@@ -23,10 +23,11 @@ import {
   newId,
   removeFromStorage,
   saveOrder,
+  uploadPoster,
   uploadToStorage,
 } from '@/lib/admin-api';
 import { MAX_ORIGINAL_BYTES, compressImage, compressMedia, needsCompression } from '@/lib/compress-media';
-import { ASPECTS, ASPECT_LABEL, embedProvider, toEmbedUrl } from '@/lib/format';
+import { ASPECTS, ASPECT_LABEL, embedProvider, posterPath, toEmbedUrl } from '@/lib/format';
 import type { Aspect, Media } from '@/lib/types';
 import { MediaFrame } from '../MediaFrame';
 import { useAdmin } from './AdminContext';
@@ -64,6 +65,9 @@ const RULES: FileUploaderRules = {
 
 const aspectOptions = ASPECTS.map((a) => ({ value: a, label: ASPECT_LABEL[a] }));
 
+// Videos already checked for a cover still this visit.
+const backfilled = new Set<string>();
+
 /** Upload, link, caption, size and order a project's media; pick its cover and hero. Saves as you go. */
 export function MediaManager({
   projectId,
@@ -90,6 +94,30 @@ export function MediaManager({
 
   const setFileState = (file: File, patch: Partial<FileUploaderItem>) =>
     setFiles((fs) => fs.map((f) => (f.file === file ? { ...f, ...patch } : f)));
+
+  // Videos uploaded before cover stills existed get one the first time their project is opened here.
+  const videoPaths = media
+    .filter((m) => m.kind === 'video' && m.storage_path)
+    .map((m) => `${m.storage_path}|${m.url}`)
+    .join(',');
+  useEffect(() => {
+    if (!videoPaths) return;
+    let cancelled = false;
+    (async () => {
+      for (const pair of videoPaths.split(',')) {
+        if (cancelled) return;
+        const [path, url] = pair.split('|');
+        if (backfilled.has(path)) continue;
+        const has = await fetch(posterPath(url), { method: 'HEAD' }).then((r) => r.ok).catch(() => true);
+        if (cancelled) return;
+        if (!has) await uploadPoster(sb, path, url).catch(() => false);
+        backfilled.add(path);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [sb, videoPaths]);
 
   const nextOrder = () => Math.max(-1, ...media.map((m) => m.sort_order)) + 1;
 
@@ -128,6 +156,8 @@ export function MediaManager({
       setFileState(file, { status: 'uploading', progress: 0.9 });
       const [aspect, path] = [await detectAspect(send), `projects/${projectId}/${newId()}.${extOf(send)}`];
       const url = await uploadToStorage(sb, path, send);
+      // Tiles and players show this still instead of loading the video.
+      if (kind === 'video') await uploadPoster(sb, path, send).catch(() => false);
       // A track's name starts as its file name, so the player has a title.
       const caption = kind === 'audio' ? file.name.replace(/\.[^.]+$/, '') : null;
       await addRow({ project_id: projectId, kind, url, storage_path: path, aspect, caption });

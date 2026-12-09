@@ -146,6 +146,7 @@ function Tile({
   openedAt: React.RefObject<number>;
 }) {
   const router = useRouter();
+  const [pointed, setPointed] = useState(false);
   // The picture only loads as the tile nears the screen, and the tile fades in
   // once it's on it: one by one after the header and filters when the page
   // opens, or a beat after the tile to its left when scrolled to later.
@@ -165,11 +166,15 @@ function Tile({
       data-full={full || undefined}
       data-shown={shown || undefined}
       style={{ aspectRatio: ratio, '--r': ratio, '--delay': `${delay}ms` } as React.CSSProperties}
-      onPointerEnter={() => router.prefetch(href)}
+      onPointerEnter={() => {
+        router.prefetch(href);
+        setPointed(true);
+      }}
+      onPointerLeave={() => setPointed(false)}
     >
       <span className={styles.media}>
         {near && <MediaFrame media={project.cover} mode="thumb" fill placeholderLabel="" />}
-        {near && project.preview && <Preview media={project.preview} title={project.title} />}
+        {near && project.preview && <Preview media={project.preview} title={project.title} pointed={pointed} />}
       </span>
       <span className={`${styles.shade} ${styles.rest}`} aria-hidden />
       <span className={`${styles.shade} ${styles.open}`} aria-hidden />
@@ -210,18 +215,20 @@ function Tile({
 }
 
 /**
- * A project's clip, playing silently over its cover while the tile is on
- * screen: an uploaded video loops its first PREVIEW_SECONDS; a YouTube or
+ * A project's clip, playing silently over its cover: an uploaded video while
+ * the tile is pointed at, a link while it is on screen. An uploaded video loops its first PREVIEW_SECONDS; a YouTube or
  * Vimeo link plays muted from the start. It shows only once it is playing, so
  * the cover stays until then, and rests off screen and under reduced motion.
  */
-function Preview({ media, title }: { media: Media; title: string }) {
+function Preview({ media, title, pointed }: { media: Media; title: string; pointed: boolean }) {
   const box = useRef<HTMLSpanElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const visible = useInView(box);
   const reduce = useReducedMotion();
   const [playing, setPlaying] = useState(false);
-  const on = visible && !reduce;
+  // An uploaded clip plays only while pointed at, so the page doesn't download every video;
+  // YouTube and Vimeo links cost nothing to stream, so they play while on screen.
+  const on = visible && !reduce && (media.kind !== 'video' || pointed);
   const embed = media.kind === 'embed' ? toBackgroundEmbedUrl(media.url) : null;
 
   useEffect(() => {
@@ -243,7 +250,8 @@ function Preview({ media, title }: { media: Media; title: string }) {
           src={media.url}
           muted
           playsInline
-          preload="metadata"
+          // Nothing downloads until the tile is pointed at.
+          preload="none"
           disablePictureInPicture
           tabIndex={-1}
           onPlaying={() => setPlaying(true)}

@@ -1,7 +1,7 @@
 'use client';
 
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { MAX_IMAGE_BYTES, MAX_VIDEO_BYTES, MB, detectAspect, extOf, newId, uploadToStorage } from '../admin-api';
+import { MAX_IMAGE_BYTES, MAX_VIDEO_BYTES, MB, detectAspect, extOf, newId, uploadPoster, uploadToStorage } from '../admin-api';
 import { compressImage, compressMedia, needsCompression } from '../compress-media';
 import { slugify } from '../format';
 import { CUSTOM } from '../touchpoints';
@@ -158,6 +158,7 @@ export async function addDeckMedia(
       if (send.size > limit) throw new Error(`${(send.size / MB).toFixed(0)} MB is over the ${limit / MB} MB limit`);
       const path = `projects/${projectId}/${newId()}.${extOf(send)}`;
       const [aspect, url] = await Promise.all([detectAspect(send), uploadToStorage(sb, path, send)]);
+      if (asset.kind === 'video') await uploadPoster(sb, path, send).catch(() => false);
       const media: Media = { id: newId(), project_id: projectId, kind: asset.kind, url, storage_path: path, aspect, caption: null, sort_order: order + added.length };
       const { error: mErr } = await sb.from('media').insert(media);
       if (mErr) throw mErr;
